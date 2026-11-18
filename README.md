@@ -2,6 +2,8 @@
 
 Camera-assisted XY (and optional Z) tool alignment for multi-tool 3D printers running the [Klipper Tool Changer](https://github.com/viesturz/klipper-toolchanger) plugin. No manual math — align each tool over the crosshair and Axiscope calculates the offset for you.
 
+> **About this fork.** This is [AsTechEvolves' fork](https://github.com/AsTechEvolves/Axiscope) of [nic335/Axiscope](https://github.com/nic335/Axiscope), kept up to date with upstream (including the PWM LED control). It uses the modern UI and OpenCV auto alignment built by [Hellsparks](https://github.com/Hellsparks/Axiscope), plus additions made while using it on a 5-tool StealthChanger: jog arrows around the camera, a saved camera position, workflow shortcuts and auto-focus. Those additions are proposed back to Hellsparks in [pull request #1](https://github.com/Hellsparks/Axiscope/pull/1). The installer below installs **this** fork.
+
 <br/>
 <img src="media/axiscope.png" alt="Axiscope UI" width="500"/><br/>
 
@@ -29,6 +31,10 @@ Axiscope provides:
 - **Manual XY calibration** using live camera feedback
 - **Quick T0 → Tn alignment**, tool by tool
 - **Automatic offset calculation** — just align and capture, no math required
+- **Automatic nozzle alignment** (OpenCV) that finds the nozzle, centres it, and refocuses in Z when the image is soft
+- **Jog arrows around the camera** and keyboard jogging (arrow keys or W/A/S/D for X/Y, Page Up / Page Down or R / F for Z)
+- **A saved camera position**, so T0 can be driven back over a hand-placed camera each session
+- **Workflow shortcuts**: the three steps at the top of the Calibration tab change tools and open the offsets review
 - **Optional automatic Z calibration** via a fixed or portable endstop switch
 - **Optional camera LED control** (Ember Prototype CXC V2 camera)
 
@@ -63,8 +69,10 @@ To use automatic Z calibration you need:
 **Install:**
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/nic335/Axiscope/refs/heads/main/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/AsTechEvolves/Axiscope/refs/heads/main/install.sh | bash
 ```
+
+The installer clones this fork, and Moonraker's update manager follows it, so updates come from here. To use the original instead, change `REPO_URL` at the top of `install.sh` to `https://github.com/nic335/Axiscope.git`. To switch an existing install to another branch, run the installer again with `--branch <name>`.
 
 This script will:
 
@@ -127,6 +135,8 @@ finish_gcode: M118 Calibration complete
 | `lift_z` | No | `1` | Z lift (mm) before XY moves |
 | `move_speed` | No | `60` | XY move speed (mm/s) |
 | `z_move_speed` | No | `10` | Z move speed (mm/s) |
+| `zswitch_approach` | No | `direct` | How tools travel to the Z switch: `direct` (one diagonal move), `x_then_y` or `y_then_x` (line up one axis first, then move straight in). Use one of the last two if a long tool clips the camera or other hardware on the way |
+| `config_file_path` | No | — | File that **Save to config file** writes tool offsets to. It must be `[include]`d in `printer.cfg`, or point it at `printer.cfg` itself |
 | `led_pwm_pin` | No | — | MCU PWM pin driving the camera LED |
 | `led_pwm_cycle_time` | No | `0.010` | LED PWM cycle time (s) |
 | `led_pwm_initial_value` | No | `0` | Initial LED brightness (`0.0`-`1.0`) |
@@ -233,6 +243,22 @@ cors_domains:
 4. Centre `Tn` on the crosshair and press **Capture Tn position**. The new offset appears in **Tool offsets**.
 5. Repeat for every tool, then open **Offsets** to review the generated config. Use **Copy config**, or **Save to config file** (this needs `config_file_path`, see below), then run `FIRMWARE_RESTART`.
 
+### Saved camera position and workflow shortcuts
+
+A nozzle camera that is put back by hand lands in roughly the same spot each session, so Axiscope can remember where it was. On the **Calibration** tab, under **Saved camera position**:
+
+- **Save current** stores T0's X, Y and Z over the camera. Capturing the T0 reference updates it too. The position is kept in Moonraker's database (namespace `axiscope`), so every browser sees it, with a copy in the browser as a fallback if the printer refuses the write.
+- **Move T0 to camera** brings T0 back to it, ready for jogging or Auto align. The printer must be homed and T0 active. The move is deliberately cautious, with no diagonal sweeps past the camera: Z first rises to 5 mm above the saved height if it is lower, T0 moves to the camera's X at the bed-centre Y (clear of the tool docks), comes forward in Y, then descends the last 5 mm slowly (2 mm/s) onto the saved Z.
+- Once the T0 reference is captured, every tool change ends the same way: the new tool is moved to the camera along that path, to its own captured spot if it has one.
+
+The three workflow steps at the top of the Calibration tab are shortcuts:
+
+1. **Set reference** changes to T0 and brings it to the camera.
+2. **Align tools** changes to the next tool that still needs aligning. When every tool has an offset, it goes round to the next one so you can redo it.
+3. **Review offsets** opens the **Offsets** tab.
+
+Tools other than T0 can only be selected this way after the T0 reference is captured. Wait for the current move to finish before pressing another step.
+
 ### Cameras and minicam
 
 **Setup** lists cameras from two sources, so cameras that were never added to Mainsail or Fluidd still appear:
@@ -281,6 +307,8 @@ Axiscope can find and centre the nozzle for you. Detection and motion run on the
 
 **Search only the zoomed-in area** (on by default, under *Advanced tuning*). Zoom in on the nozzle and detection, auto-tune and auto align only look at the visible part of the image. It is faster, nothing outside can be mistaken for the nozzle, and with less to process the detector can work at full camera resolution. Keep enough of the image visible for the probe moves (0.5 mm) to stay in view.
 
+**Auto focus.** A nozzle face that is slightly out of focus has ring edges that wobble from frame to frame. When the frames of one scan disagree by more than the allowed spread, Auto align searches Z for the sharpest image instead of giving up: a coarse pass (5 × the *Focus step*) and then a fine pass, keeping a height only if it is at least 3% sharper. The search stays within *Focus search* (default ±0.5 mm) of where the first search started, runs at most twice per run, parks Z at the sharpest height, and then measures again. The step log shows what it found. Set *Focus search* to 0 to turn it off. Both settings are under **Setup → Auto alignment**.
+
 **Camera mapping.** Axiscope needs to know how machine moves look in the camera image (scale, rotation, mirroring). Press **Map camera** once: it moves 0.5 mm in X and in Y, watches where the nozzle goes, moves back, and checks it returns to the same pixel. The result is reported in plain terms ("+X moves the image down, +Y moves it right") and **saved per camera** on the Axiscope host (`~/.config/axiscope/mappings.json`, or `$AXISCOPE_DATA`), so later runs skip the probe moves. If you skip this step, the first Auto align measures and saves the mapping itself.
 
 With a saved mapping, Auto align makes a short first move (at most the probe distance) and compares where the image went with what the mapping predicts. If the camera was bumped, turned or changed resolution, it measures the mapping again automatically. **Redo mapping** forces a fresh measurement, **Forget** deletes it, and *Setup → Use the saved camera mapping* turns the reuse off.
@@ -289,7 +317,7 @@ Mapping also turns the camera *view* so +X points right and +Y up on screen, whi
 
 If a run behaves oddly, press **Copy log** in the result panel and include it in a bug report; it lists every measurement, the learned mapping and the settings.
 
-Iterations, tolerance, probe distance, safety limit, settle time and speed are under **Setup → Auto alignment**. The learned camera mapping is saved, so only the first run (or **Map camera**) makes the probe moves.
+Iterations, tolerance, probe distance, safety limit, settle time, speed, backlash approach and the focus settings are under **Setup → Auto alignment**. The learned camera mapping is saved, so only the first run (or **Map camera**) makes the probe moves.
 
 Existing installs: the update manager installs OpenCV automatically if your `[update_manager axiscope]` section has these lines (new installs get them):
 
@@ -347,9 +375,20 @@ Some cameras aren't auto-detected by Crowsnest if plugged in after boot. Restart
 
 Only Axiscope should own the `probe_multi_axis` module.
 
+### `PROBE_ZSWITCH`: "no active tool" or "no Z switch pin configured"
+
+`PROBE_ZSWITCH` now stops with a G-code error instead of an internal error that would shut Klipper down.
+
+- **No active tool:** the toolchanger hasn't picked a tool yet. Run `INITIALIZE_TOOLCHANGER`, then try again.
+- **No Z switch pin:** add `pin` (and the `zswitch_*_pos` values) to `[axiscope]`. See [Basic Setup](#basic-setup).
+
 ## Credits
 
-[Nic335](https://github.com/nic335) and [N3MI-DG](https://github.com/N3MI-DG)
+[Nic335](https://github.com/nic335) and [N3MI-DG](https://github.com/N3MI-DG), the original Axiscope.
+
+[Hellsparks](https://github.com/Hellsparks/Axiscope), the modern UI and the OpenCV auto alignment this fork is built on.
+
+[AsTechEvolves](https://github.com/AsTechEvolves), jog arrows, the saved camera position, workflow shortcuts, auto focus and the tool-change approach path, tested on a 5-tool StealthChanger.
 
 ## License
 
